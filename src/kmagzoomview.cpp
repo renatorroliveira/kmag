@@ -7,16 +7,19 @@
 // application specific includes
 #include "kmagzoomview.h"
 #include "colorsim.h"
+#include "screencapture/screencapturemanager.h"
 
 // include files for Qt
 #include <QApplication>
 #include <QBitmap>
 #include <QScrollBar>
-#include <QScreen>
+#include <QImage>
+#include <QMessageBox>
 #include <QPainter>
 
 // include files for KF5
 #include <KLocalizedString>
+#include <KWindowSystem>
 #include <chrono>
 
 using namespace std::chrono_literals;
@@ -84,6 +87,29 @@ KMagZoomView::KMagZoomView(QWidget *parent, const char *name)
   // init the zoom matrix
   setupMatrix();
 
+  // create the screen-capture backend for this session and surface failures once
+  m_capture = ScreenCaptureManager::create(this);
+  if (m_capture) {
+    connect(m_capture, &ScreenCaptureManager::captureError, this,
+            [this](const QString &message) {
+      if (m_captureErrorShown) {
+        return;
+      }
+      m_captureErrorShown = true;
+      m_coloredPixmap = QPixmap(); // even if refreshing has been stopped
+      viewport()->update();
+      // not modal in here, so that KMag can be quit while it is open
+      auto *box = new QMessageBox(QMessageBox::Warning, i18n("Screen Capture Unavailable"),
+                                  i18n("KMag cannot show the screen.\n\n%1", message), QMessageBox::Ok, window());
+      box->setAttribute(Qt::WA_DeleteOnClose);
+      // Plasma 6.7 replaces the box with its own. Closing that one with the X would
+      // leave this one open, and the main window blocked.
+      box->setOption(QMessageBox::Option::DontUseNativeDialog);
+      box->open();
+    }, Qt::QueuedConnection); // no dialog before this window exists
+    m_capture->start();
+  }
+
   m_ctrlKeyPressed = false;
   m_shiftKeyPressed = false;
   m_refreshSwitch = true;
@@ -119,6 +145,9 @@ KMagZoomView::KMagZoomView(QWidget *parent, const char *name)
 
 KMagZoomView::~KMagZoomView()
 {
+  if (m_capture) {
+    m_capture->stop();
+  }
 }
 
 int KMagZoomView::contentsX() const
@@ -278,12 +307,12 @@ void KMagZoomView::resizeEvent( QResizeEvent * e )
  */
 void KMagZoomView::paintEvent(QPaintEvent *e)
 {
+  QPainter p(viewport());
+  // The picture may be smaller than the view, or there is none. Don't leave an old
+  // one standing.
+  p.fillRect(e->rect(), Qt::black);
   if(m_coloredPixmap.isNull())
     return;
-
-  QPainter p(viewport());
-  // The picture may be smaller than the view
-  p.fillRect(e->rect(), Qt::black);
 
   const QPoint origin = contentsOrigin();
   const QSize size = contentsSize();
@@ -397,7 +426,11 @@ QPoint KMagZoomView::calcMousePos(bool updateMousePos)
 {
   // get position of mouse wrt selRect
   if(updateMousePos) { // get a new position only if asked
-    m_latestCursorPos = QCursor::pos();
+    // Read through the capture backend: on Wayland QCursor::pos() is frozen
+    // whenever the pointer is over another surface, so the PipeWire backend
+    // returns the stream's cursor-metadata position instead. X11 keeps
+    // QCursor::pos() via the base implementation.
+    m_latestCursorPos = m_capture ? m_capture->getCursorPosition() : QCursor::pos();
     m_latestCursorPos -= QPoint(m_selRect.x(), m_selRect.y());
   }
 
@@ -866,8 +899,11 @@ void KMagZoomView::grabFrame()
     QPoint newCenter;
 
     if(m_followMouse) {
-        // set new center to be the current mouse position
-        newCenter = QCursor::pos();
+        // set new center to be the current mouse position. Read through the
+        // capture backend so Wayland uses the stream's cursor-metadata position
+        // (QCursor::pos() is frozen off our own window there); X11 keeps
+        // QCursor::pos() via the base implementation.
+        newCenter = m_capture ? m_capture->getCursorPosition() : QCursor::pos();
 #if HAVE_QACCESSIBILITYCLIENT
     } else if(m_followFocus) {
         // set the new center to the current keyboard cursor position
@@ -907,35 +943,14 @@ void KMagZoomView::grabFrame()
   // define a normalized rectangle
   QRect selRect = m_selRect.normalized();
 
-  auto cursorPos = QCursor::pos();
-  {
-    // The cursor position (QPoint) for some reason may be equal to the width or height of the screen,
-    // for example (1920, foo) or (bar, 1080) for Full HD. At the same time, the geometry rectangle (QRect)
-    // due to the 0-based coordinate system will not actually contain such point -- the QRect::contains()
-    // method will always return false, which is incorrect in our case. Therefore, we forcibly "project"
-    // the coordinates of the cursor position into the screen geometry rectangle.
-    auto vg = qApp->primaryScreen()->virtualGeometry();
-    cursorPos.rx() = qBound(vg.left(), cursorPos.x(), vg.right());
-    cursorPos.ry() = qBound(vg.top(), cursorPos.y(), vg.bottom());
-  }
-
-  auto screen = qApp->primaryScreen();
-  for (auto s : qApp->screens()) {
-    if (s->geometry().contains(cursorPos)) {
-      screen = s;
-      break;
-    }
-  }
-
-  // grab screenshot from the screen and put it in the pixmap
-  m_coloredPixmap = screen->grabWindow(
-    0,  // WId == 0 is interpreted as the root window / desktop
-    selRect.x() - screen->geometry().left(),
-    selRect.y() - screen->geometry().top(),
-    selRect.width(), selRect.height());
+  // grab the selected region via the active capture backend
+  QImage frame = m_capture ? m_capture->getFrame(selRect) : QImage();
+  m_coloredPixmap = QPixmap::fromImage(frame);
 
   if (m_coloredPixmap.isNull()) {
-    Q_EMIT grabFailed();
+    viewport()->update();
+    if (!m_capture || m_capture->nullFrameIsFailure())
+      Q_EMIT grabFailed();
     return;
   }
 
@@ -944,11 +959,15 @@ void KMagZoomView::grabFrame()
     m_coloredPixmap = QPixmap::fromImage(ColorSim::recolor(m_coloredPixmap.toImage(), m_colormode));
 
   // erase background covered by kmag view ...
-  QRect viewRect = rect();
-  viewRect.translate(mapTo(window(), QPoint(0, 0)));
-  viewRect.translate(-selRect.topLeft());
-  viewRect.translate(window()->geometry().topLeft());
-  QRegion region(viewRect);
+  QRegion region;
+  // (Wayland doesn't tell where our window is; don't erase something else)
+  if (!KWindowSystem::isPlatformWayland()) {
+    QRect viewRect = rect();
+    viewRect.translate(mapTo(window(), QPoint(0, 0)));
+    viewRect.translate(-selRect.topLeft());
+    viewRect.translate(window()->geometry().topLeft());
+    region = viewRect;
+  }
 
   // ... but exclude own popups ...
   const QList<QWidget *> siblings = QApplication::topLevelWidgets();

@@ -1,3 +1,3 @@
 #! /usr/bin/env bash
 $EXTRACTRC *.rc >> rc.cpp
-$XGETTEXT *.cpp -o $podir/kmag.pot
+$XGETTEXT $(find . -name '*.cpp') -o $podir/kmag.pot
