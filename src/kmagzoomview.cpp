@@ -65,6 +65,20 @@ static const uchar phandm_bits[] = {
   0x00, 0x00, 0x00, 0x00,  0x00, 0x00, 0x00, 0x00 };
 
 
+// The center closest to the given one at which something of this size is on the
+// desktop. In the middle if it is too large for that.
+static QPoint centerOnDesktop(const QPoint &center, const QSize &size, const QSize &desktop)
+{
+  const auto bound = [](int c, int length, int available) {
+    // see QRect::center()
+    const int first = (length - 1) / 2;
+    const int last = first + available - length;
+    return first <= last ? qBound(first, c, last) : (first + last) / 2;
+  };
+  return QPoint(bound(center.x(), size.width(), desktop.width()),
+                bound(center.y(), size.height(), desktop.height()));
+}
+
 KMagZoomView::KMagZoomView(QWidget *parent, const char *name)
   : QAbstractScrollArea(parent),
     m_selRect(0, 0, 128, 128, this),
@@ -113,7 +127,7 @@ KMagZoomView::KMagZoomView(QWidget *parent, const char *name)
   m_ctrlKeyPressed = false;
   m_shiftKeyPressed = false;
   m_refreshSwitch = true;
-  m_refreshSwitchStateOnHide = m_refreshSwitch;
+  m_refreshSwitchStateOnHide = false;
 
   // set the refresh rate
   setRefreshRate(10);
@@ -266,12 +280,10 @@ void KMagZoomView::focusChanged(const QAccessibleClient::AccessibleObject &objec
  */
 void KMagZoomView::hideEvent( QHideEvent* )
 {
-  // Save the state of the refresh switch.. the state will be restored
-  // when showEvent is called
-  m_refreshSwitchStateOnHide = m_refreshSwitch;
-
-  // Check if refresh is ON
+  // Check if refresh is ON. If so, showEvent will restore it. Docking a minimized
+  // window hides the view twice, so don't forget about it the second time.
   if(m_refreshSwitch) {
+    m_refreshSwitchStateOnHide = true;
     toggleRefresh();
   }
 }
@@ -287,6 +299,7 @@ void KMagZoomView::showEvent( QShowEvent* )
     // start the refresh in that case
     toggleRefresh();
   }
+  m_refreshSwitchStateOnHide = false;
 }
 
 /**
@@ -452,6 +465,13 @@ QPoint KMagZoomView::calcMousePos(bool updateMousePos)
 
 // MOUSE ACTIONS
 
+void KMagZoomView::showSelectionFrame()
+{
+  // While docked it would cover the control panel in the main window.
+  if (!isWindow())
+    m_selRect.show();
+}
+
 /**
  * Called when mouse is clicked inside the window.
  *
@@ -479,7 +499,7 @@ void KMagZoomView::mousePressEvent(QMouseEvent *e)
         QCursor::setPos(m_selRect.bottomRight());
 
         // show the selection rectangle
-        m_selRect.show();
+        showSelectionFrame();
       }
       else {
         // ignore this button press.. so it goes to the parent
@@ -502,7 +522,7 @@ void KMagZoomView::mousePressEvent(QMouseEvent *e)
         QCursor::setPos(m_selRect.center());
 
         // show the selected rectangle
-        m_selRect.show();
+        showSelectionFrame();
       }
       else {
         // ignore this button press.. so it goes to the parent
@@ -524,7 +544,7 @@ void KMagZoomView::mousePressEvent(QMouseEvent *e)
         m_oldCenter = m_selRect.center();
 
         // show the selected rectangle
-        m_selRect.show();
+        showSelectionFrame();
       }
       else {
         // ignore this button press.. so it goes to the parent
@@ -550,7 +570,7 @@ void KMagZoomView::mousePressEvent(QMouseEvent *e)
       QCursor::setPos(m_selRect.center());
 
       // show the selected rectangle
-      m_selRect.show();
+      showSelectionFrame();
     }
     else {
       // ignore this button press.. so it goes to the parent
@@ -646,21 +666,7 @@ void KMagZoomView::mouseMoveEvent(QMouseEvent *e)
     newCenter = e->globalPosition().toPoint();
     // make sure the mouse position is not taking the grab window outside
     // the display
-    if(newCenter.x() < m_selRect.width()/2) {
-      // set X to the minimum possible X
-      newCenter.setX(m_selRect.width()/2);
-    } else if(newCenter.x() >=  screenSize.width()-m_selRect.width()/2) {
-      // set X to the maximum possible X
-      newCenter.setX(screenSize.width()-m_selRect.width()/2-1);
-    }
-
-    if(newCenter.y() < m_selRect.height()/2) {
-      // set Y to the minimum possible Y
-      newCenter.setY(m_selRect.height()/2);
-    } else if(newCenter.y() >=  screenSize.height()-m_selRect.height()/2) {
-      // set Y to the maximum possible Y
-      newCenter.setY(screenSize.height()-m_selRect.height()/2-1);
-    }
+    newCenter = centerOnDesktop(newCenter, m_selRect.size(), screenSize);
     // move to the new center
     m_selRect.moveCenter(newCenter);
     // update the grab rectangle display
@@ -677,21 +683,7 @@ void KMagZoomView::mouseMoveEvent(QMouseEvent *e)
 
     // make sure the mouse position is not taking the grab window outside
     // the display
-    if(newCenter.x() < m_selRect.width()/2) {
-      // set X to the minimum possible X
-      newCenter.setX(m_selRect.width()/2);
-    } else if(newCenter.x() >=  screenSize.width()-m_selRect.width()/2) {
-      // set X to the maximum possible X
-      newCenter.setX(screenSize.width()-m_selRect.width()/2-1);
-    }
-
-    if(newCenter.y() < m_selRect.height()/2) {
-      // set Y to the minimum possible Y
-      newCenter.setY(m_selRect.height()/2);
-    } else if(newCenter.y() >=  screenSize.height()-m_selRect.height()/2) {
-      // set Y to the maximum possible Y
-      newCenter.setY(screenSize.height()-m_selRect.height()/2-1);
-    }
+    newCenter = centerOnDesktop(newCenter, m_selRect.size(), screenSize);
 
     // move to the new center
     m_selRect.moveCenter(newCenter);
@@ -816,7 +808,7 @@ void KMagZoomView::focusOutEvent(QFocusEvent *e)
  * This will fit the zoom view to the view window, thus using the maximum
  * possible space in the window.
  */
-void KMagZoomView::fitToWindow()
+QSize KMagZoomView::fittedSize() const
 {
   unsigned int newWidth, newHeight;
 
@@ -829,30 +821,18 @@ void KMagZoomView::fitToWindow()
     newWidth = static_cast<unsigned int>((visibleWidth() + m_zoom - 1) / m_zoom);
     newHeight = static_cast<unsigned int>((visibleHeight() + m_zoom - 1) / m_zoom);
   }
+  return QSize(newWidth, newHeight);
+}
 
-  QPoint currCenter = m_selRect.center();
+void KMagZoomView::fitToWindow()
+{
+  const QPoint oldCenter = m_selRect.center();
 
-  m_selRect.setWidth(newWidth);
-  m_selRect.setHeight(newHeight);
-  const QSize screenSize = screen()->virtualSize();
-   // make sure the selection window does not go outside of the display
-   if(currCenter.x() < m_selRect.width()/2) {
-     // set X to the minimum possible X
-     currCenter.setX(m_selRect.width()/2);
-   } else if(currCenter.x() >=  screenSize.width()-m_selRect.width()/2) {
-     // set X to the maximum possible X
-     currCenter.setX(screenSize.width()-m_selRect.width()/2-1);
-   }
-
-   if(currCenter.y() < m_selRect.height()/2) {
-     // set Y to the minimum possible Y
-     currCenter.setY(m_selRect.height()/2);
-   } else if(currCenter.y() >=  screenSize.height()-m_selRect.height()/2) {
-     // set Y to the maximum possible Y
-     currCenter.setY(screenSize.height()-m_selRect.height()/2-1);
-   }
-
-  m_selRect.moveCenter(currCenter);
+  m_selRect.setSize(fittedSize());
+  // make sure the selection window does not go outside of the display
+  const QPoint newCenter = centerOnDesktop(oldCenter, m_selRect.size(), screen()->virtualSize());
+  m_selRect.moveCenter(newCenter);
+  m_refitShift += newCenter - oldCenter;
   // update the grab rectangle display
   m_selRect.update();
 //  m_fitToWindow = true;
@@ -917,28 +897,18 @@ void KMagZoomView::grabFrame()
 
     // make sure the mouse position is not taking the grab window outside
     // the display
-    const QSize screenSize = screen()->virtualSize();
-    if(newCenter.x() < m_selRect.width()/2) {
-      // set X to the minimum possible X
-      newCenter.setX(m_selRect.width()/2);
-    } else if(newCenter.x() >=  screenSize.width()-m_selRect.width()/2) {
-      // set X to the maximum possible X
-      newCenter.setX(screenSize.width()-m_selRect.width()/2-1);
-    }
-
-    if(newCenter.y() < m_selRect.height()/2) {
-      // set Y to the minimum possible Y
-      newCenter.setY(m_selRect.height()/2);
-    } else if(newCenter.y() >=  screenSize.height()-m_selRect.height()/2) {
-      // set Y to the maximum possible Y
-      newCenter.setY(screenSize.height()-m_selRect.height()/2-1);
-    }
+    newCenter = centerOnDesktop(newCenter, m_selRect.size(), screen()->virtualSize());
     // move to the new center
     m_selRect.moveCenter(newCenter);
 
     // update the grab rectangle display
     m_selRect.update();
   }
+
+  // the docked strip stays filled, however the selection was resized and whatever
+  // happened to the desktop
+  if (isWindow() && m_fitToWindow)
+    fitToWindow();
 
   // define a normalized rectangle
   QRect selRect = m_selRect.normalized();

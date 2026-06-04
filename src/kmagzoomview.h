@@ -68,6 +68,10 @@ class KMagZoomView : public QAbstractScrollArea
     /// Get the coordinates of the selection rectangle
     QRect getSelRectPos() const { return static_cast<QRect>(m_selRect); }
 
+    /// How far fitToWindow() has moved the center of the selection rectangle in
+    /// total, to keep it on the desktop
+    QPoint getRefitShift() const { return m_refitShift; }
+
     /// Returns the current state of show mouse
     unsigned int getShowMouseType() const;
 
@@ -189,6 +193,11 @@ class KMagZoomView : public QAbstractScrollArea
     void setupMatrix();
 
   private:
+    /// The size of the selection that fills the view
+    QSize fittedSize() const;
+
+    /// Shows the frame of the selection while it is being changed
+    void showSelectionFrame();
 
 #if HAVE_QACCESSIBILITYCLIENT
     /// Global Accessibility Registry
@@ -206,6 +215,9 @@ class KMagZoomView : public QAbstractScrollArea
 
     /// The selected rectangle which is to be grabbed
     KMagSelRect m_selRect;
+
+    /// See getRefitShift()
+    QPoint m_refitShift;
 
     /// Grabs a window when the timer goes off
     QTimer m_grabTimer;
