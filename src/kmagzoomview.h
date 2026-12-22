@@ -25,8 +25,11 @@
 
 #include "focustrackconfig.h"
 #if HAVE_QACCESSIBILITYCLIENT
-#include <qaccessibilityclient/registry.h>
+#include "focustracker.h"
 #endif
+
+#include <QPointer>
+#include <optional>
 
 class ScreenCaptureManager;
 
@@ -130,11 +133,6 @@ class KMagZoomView : public QAbstractScrollArea
   Q_SIGNALS:
     void grabFailed();
 
-#if HAVE_QACCESSIBILITYCLIENT
-  private Q_SLOTS:
-    /// Called from a dbus service when followFocus is true
-    void focusChanged(const QAccessibleClient::AccessibleObject &object);
-#endif
   protected:
     /// Called when the widget is hidden
     void hideEvent( QHideEvent * e) override;
@@ -192,6 +190,9 @@ class KMagZoomView : public QAbstractScrollArea
     /// Setup transformation matrix for zooming, rotating, and mirroring
     void setupMatrix();
 
+    /// Position of the mouse pointer on the desktop
+    QPoint pointerPosition() const;
+
   private:
     /// The size of the selection that fills the view
     QSize fittedSize() const;
@@ -199,9 +200,19 @@ class KMagZoomView : public QAbstractScrollArea
     /// Shows the frame of the selection while it is being changed
     void showSelectionFrame();
 
+    /// Doesn't wait for an answer, so that KMag can be quit while it is open
+    QWidget *showWarning(const QString &title, const QString &text);
+
 #if HAVE_QACCESSIBILITYCLIENT
-    /// Global Accessibility Registry
-    QAccessibleClient::Registry m_registry;
+    /// Called when the keyboard focus or the text cursor has moved
+    void focusMoved(const QPoint &pos);
+
+    /// Called when the focus is to be followed, but can't be
+    void focusUnavailable();
+    QPointer<QWidget> m_focusWarning;
+
+    /// Watches the keyboard focus, if it is to be followed
+    FocusTracker m_focusTracker;
 #endif
 
     /// Stores the pixmap which is recolored from the grabbed one
@@ -235,8 +246,11 @@ class KMagZoomView : public QAbstractScrollArea
     QPoint m_oldCenter;
     
 #if HAVE_QACCESSIBILITYCLIENT
-    /// Saves the keyboard focus position
-    QPoint m_oldFocus;
+    /// Position of the keyboard focus. Unknown until it moves for the first time.
+    std::optional<QPoint> m_focus;
+
+    /// Where the pointer was when the focus moved, if both are followed
+    QPoint m_pointerAtFocus;
 #endif
 
     /// Possible modes for the mouse to be in
@@ -270,6 +284,9 @@ class KMagZoomView : public QAbstractScrollArea
 
     /// To follow keyboard focus or not
     bool m_followFocus;
+
+    /// To follow the mouse, and the focus if it leaves the selection, until the mouse
+    /// is moved. m_followMouse and m_followFocus tell which it is.
     bool m_followBoth;
 
     /// State of refreshing - on or off

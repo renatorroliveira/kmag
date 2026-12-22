@@ -870,9 +870,9 @@ void KmagApp::slotModeChanged()
   } else if (m_modeFollowFocus->isChecked()) {
 
     //FOCUS MODE
+    m_zoomView->followFocus(true); // first, so that following never stops in between
     m_zoomView->followBoth(false);
     m_zoomView->followMouse(false);
-    m_zoomView->followFocus(true);
     m_zoomView->showSelRect(false);
     m_zoomView->setFitToWindow (true);
     m_modeFollowMouse->setChecked(false);

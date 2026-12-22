@@ -80,7 +80,11 @@ if(KMAG_WITH_PIPEWIRE)
 endif()
 
 if(QAccessibilityClient6_FOUND)
-    target_link_libraries(kmag QAccessibilityClient6)
+    target_sources(kmag PRIVATE
+        focustracker.cpp focustracker.h
+        kwinactivewindow.cpp kwinactivewindow.h
+    )
+    target_link_libraries(kmag QAccessibilityClient6 Qt6::DBus)
 endif()
 
 if(LayerShellQt_FOUND)

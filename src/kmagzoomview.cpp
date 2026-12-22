@@ -24,10 +24,6 @@
 
 using namespace std::chrono_literals;
 
-#if HAVE_QACCESSIBILITYCLIENT
-#include <qaccessibilityclient/accessibleobject.h>
-#endif
-
 // include bitmaps for cursors
 static const uchar left_ptr_bits[] = {
    0x00, 0x00, 0x08, 0x00, 0x18, 0x00, 0x38, 0x00, 0x78, 0x00, 0xf8, 0x00,
@@ -85,6 +81,7 @@ KMagZoomView::KMagZoomView(QWidget *parent, const char *name)
     m_latestCursorPos(0,0),
     m_followMouse(false),
     m_followFocus(false),
+    m_followBoth(false),
     m_showMouse(1),
     m_zoom(1.0),
     m_rotation(0),
@@ -112,14 +109,7 @@ KMagZoomView::KMagZoomView(QWidget *parent, const char *name)
       m_captureErrorShown = true;
       m_coloredPixmap = QPixmap(); // even if refreshing has been stopped
       viewport()->update();
-      // not modal in here, so that KMag can be quit while it is open
-      auto *box = new QMessageBox(QMessageBox::Warning, i18n("Screen Capture Unavailable"),
-                                  i18n("KMag cannot show the screen.\n\n%1", message), QMessageBox::Ok, window());
-      box->setAttribute(Qt::WA_DeleteOnClose);
-      // Plasma 6.7 replaces the box with its own. Closing that one with the X would
-      // leave this one open, and the main window blocked.
-      box->setOption(QMessageBox::Option::DontUseNativeDialog);
-      box->open();
+      showWarning(i18n("Screen Capture Unavailable"), i18n("KMag cannot show the screen.\n\n%1", message));
     }, Qt::QueuedConnection); // no dialog before this window exists
     m_capture->start();
   }
@@ -152,8 +142,8 @@ KMagZoomView::KMagZoomView(QWidget *parent, const char *name)
     fitToWindow();
 
 #if HAVE_QACCESSIBILITYCLIENT
-  //subscribe to focus events from registry
-  m_registry.subscribeEventListeners(QAccessibleClient::Registry::Focus | QAccessibleClient::Registry::TextCaretMoved);
+  connect(&m_focusTracker, &FocusTracker::moved, this, &KMagZoomView::focusMoved);
+  connect(&m_focusTracker, &FocusTracker::unavailable, this, &KMagZoomView::focusUnavailable);
 #endif
 }
 
@@ -217,6 +207,17 @@ void KMagZoomView::setupMatrix()
   updateScrollRange();
 }
 
+QWidget *KMagZoomView::showWarning(const QString &title, const QString &text)
+{
+  auto *box = new QMessageBox(QMessageBox::Warning, title, text, QMessageBox::Ok, window());
+  box->setAttribute(Qt::WA_DeleteOnClose);
+  // Plasma 6.7 replaces the box with its own. Closing that one with the X would
+  // leave this one open, and the main window blocked.
+  box->setOption(QMessageBox::Option::DontUseNativeDialog);
+  box->open();
+  return box;
+}
+
 /**
  * This function will set/reset mouse following of grab window.
  */
@@ -234,14 +235,8 @@ void KMagZoomView::followBoth(bool follow)
     if(follow){
         m_followMouse = true;
         m_followFocus = false;
-
-        connect(&m_registry, SIGNAL(focusChanged(QAccessibleClient::AccessibleObject)),
-                this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
-        connect(&m_registry, SIGNAL(textCaretMoved(QAccessibleClient::AccessibleObject,int)),
-                this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
-    } else {
-        disconnect(this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
     }
+    m_focusTracker.setActive(m_followFocus || m_followBoth);
 }
 
 /**
@@ -253,21 +248,28 @@ void KMagZoomView::followFocus(bool follow)
       return;
   m_followFocus = follow;
   m_mouseMode = Normal;
-  if(follow) {
-    connect(&m_registry,SIGNAL(focusChanged(QAccessibleClient::AccessibleObject)),
-            this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
-    connect(&m_registry, SIGNAL(textCaretMoved(QAccessibleClient::AccessibleObject,int)),
-            this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
-  } else {
-    disconnect(this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
-  }
+  m_focus.reset();
+  m_focusTracker.setActive(m_followFocus || m_followBoth);
 }
 
-void KMagZoomView::focusChanged(const QAccessibleClient::AccessibleObject &object)
+void KMagZoomView::focusUnavailable()
 {
-    m_oldFocus = object.focusPoint();
-    if(m_followBoth && !m_selRect.contains(m_oldFocus)) {
-        QCursor::setPos(m_oldFocus);
+    if (m_focusWarning) {
+        m_focusWarning->raise();
+        return;
+    }
+    m_focusWarning = showWarning(i18n("Follow Focus Unavailable"),
+                                 i18n("KMag may not be able to follow the keyboard focus, because there is a problem with the accessibility bus of this session.\n\nRestart KMag. If that does not help, log out and in again."));
+}
+
+void KMagZoomView::focusMoved(const QPoint &pos)
+{
+    m_focus = pos;
+    if(m_followBoth && !m_selRect.contains(pos)) {
+        if (!KWindowSystem::isPlatformWayland()) { // not possible there
+            QCursor::setPos(pos);
+        }
+        m_pointerAtFocus = pointerPosition();
         m_followFocus = true;
         m_followMouse = false;
     }
@@ -443,7 +445,7 @@ QPoint KMagZoomView::calcMousePos(bool updateMousePos)
     // whenever the pointer is over another surface, so the PipeWire backend
     // returns the stream's cursor-metadata position instead. X11 keeps
     // QCursor::pos() via the base implementation.
-    m_latestCursorPos = m_capture ? m_capture->getCursorPosition() : QCursor::pos();
+    m_latestCursorPos = pointerPosition();
     m_latestCursorPos -= QPoint(m_selRect.x(), m_selRect.y());
   }
 
@@ -864,6 +866,14 @@ void KMagZoomView::updateScrollRange()
 }
 
 
+// Read through the capture backend so Wayland uses the stream's cursor-metadata
+// position (QCursor::pos() is frozen off our own window there); X11 keeps
+// QCursor::pos() via the base implementation.
+QPoint KMagZoomView::pointerPosition() const
+{
+  return m_capture ? m_capture->getCursorPosition() : QCursor::pos();
+}
+
 /**
  * Grabs frame from X
  */
@@ -878,20 +888,22 @@ void KMagZoomView::grabFrame()
     // center-position of the grab-area
     QPoint newCenter;
 
+#if HAVE_QACCESSIBILITYCLIENT
+    // go on with the mouse once it is really used, and not only touched
+    if(m_followBoth && m_followFocus
+       && (pointerPosition() - m_pointerAtFocus).manhattanLength() >= QApplication::startDragDistance()) {
+        m_followFocus = false;
+        m_followMouse = true;
+    }
+#endif
+
     if(m_followMouse) {
-        // set new center to be the current mouse position. Read through the
-        // capture backend so Wayland uses the stream's cursor-metadata position
-        // (QCursor::pos() is frozen off our own window there); X11 keeps
-        // QCursor::pos() via the base implementation.
-        newCenter = m_capture ? m_capture->getCursorPosition() : QCursor::pos();
+        // set new center to be the current mouse position
+        newCenter = pointerPosition();
 #if HAVE_QACCESSIBILITYCLIENT
     } else if(m_followFocus) {
         // set the new center to the current keyboard cursor position
-        newCenter = m_oldFocus;
-        if(m_followBoth) {
-            m_followFocus=false;
-            m_followMouse=true;
-        }
+        newCenter = m_focus.value_or(m_selRect.center());
 #endif
     }
 
