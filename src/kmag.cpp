@@ -351,9 +351,11 @@ void KmagApp::readOptions()
     slotModeWholeScreen();
   } else if (mode == QLatin1String( "selectionwindow" )) {
     slotModeSelWin();
+#if HAVE_QACCESSIBILITYCLIENT
   } else if (mode == QLatin1String( "followfocus" )) {
     m_modeFollowFocus->setChecked(true);
     slotModeChanged();
+#endif
   } else {
     m_modeFollowMouse->setChecked(true);
     slotModeChanged();
