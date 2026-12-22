@@ -293,28 +293,14 @@ void KMagZoomView::paintEvent(QPaintEvent *e)
     return;
 
   QPainter p(viewport());
-  int clipx = e->rect().x();
-  int clipy = e->rect().x();
-  int clipw = e->rect().width();
-  int cliph = e->rect().height();
-
-  // Paint empty areas Qt::black
-  if (contentsX()+contentsWidth() < visibleWidth())
-    p.fillRect (
-        QRect (contentsX()+contentsWidth(), clipy, visibleWidth()-contentsX()-contentsWidth(), cliph)
-        & e->rect(),
-        Qt::black);
-  if (contentsY()+contentsHeight() < visibleHeight())
-    p.fillRect (
-        QRect (clipx, contentsY()+contentsHeight(), clipw, visibleHeight()-contentsY()-contentsHeight())
-        & e->rect(),
-        Qt::black);
+  // The picture may be smaller than the view
+  p.fillRect(e->rect(), Qt::black);
 
   p.translate(visibleWidth() / 2.0, visibleHeight() / 2.0);
   p.setWorldTransform(m_zoomMatrix, true);
   const double ratio = 0.5 / m_coloredPixmap.devicePixelRatio();
   p.translate(-m_coloredPixmap.width() * ratio, -m_coloredPixmap.height() * ratio);
-  p.drawPixmap(QPoint(clipx-contentsX(), clipy-contentsY()), m_coloredPixmap);
+  p.drawPixmap(QPoint(-contentsX(), -contentsY()), m_coloredPixmap);
   p.end();
 
   if (m_showMouse)
