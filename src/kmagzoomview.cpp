@@ -65,8 +65,6 @@ static const uchar phandm_bits[] = {
 KMagZoomView::KMagZoomView(QWidget *parent, const char *name)
   : QAbstractScrollArea(parent),
     m_selRect(0, 0, 128, 128, this),
-    m_grabTimer(parent),
-    m_mouseViewTimer(parent),
     m_latestCursorPos(0,0),
     m_followMouse(false),
     m_followFocus(false),
