@@ -169,11 +169,19 @@ class KMagZoomView : public QAbstractScrollArea
     /// Q3ScrollView porting helpers, maybe inline them
     int contentsX() const;
     int contentsY() const;
-    int contentsWidth() const;
-    int contentsHeight() const;
     int visibleWidth() const;
     int visibleHeight() const;
     void setContentsPos(int x, int y);
+
+    /// Returns false if the picture ends there already
+    bool scrollContents(int x, int y);
+
+    /// Limits scrolling to the picture
+    void updateScrollRange();
+
+    /// Size of the picture in the view, and where its top left corner is
+    QSize contentsSize() const;
+    QPoint contentsOrigin() const;
 
     /// Setup transformation matrix for zooming, rotating, and mirroring
     void setupMatrix();

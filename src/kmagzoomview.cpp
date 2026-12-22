@@ -131,14 +131,16 @@ int KMagZoomView::contentsY() const
   return verticalScrollBar()->value();
 }
 
-int KMagZoomView::contentsWidth() const
+QSize KMagZoomView::contentsSize() const
 {
-  return horizontalScrollBar()->pageStep();
+  return m_zoomMatrix.mapRect(QRect(QPoint(0, 0), m_coloredPixmap.deviceIndependentSize().toSize())).size();
 }
 
-int KMagZoomView::contentsHeight() const
+QPoint KMagZoomView::contentsOrigin() const
 {
-  return verticalScrollBar()->pageStep();
+  const QSize size = contentsSize();
+  return QPoint(-((size.width() - visibleWidth()) / 2) - contentsX(),
+                -((size.height() - visibleHeight()) / 2) - contentsY());
 }
 
 int KMagZoomView::visibleWidth() const
@@ -157,11 +159,19 @@ void KMagZoomView::setContentsPos(int x, int y)
   verticalScrollBar()->setValue(y);
 }
 
+bool KMagZoomView::scrollContents(int x, int y)
+{
+  const QPoint before(contentsX(), contentsY());
+  setContentsPos(before.x() + x, before.y() + y);
+  return before != QPoint(contentsX(), contentsY());
+}
+
 void KMagZoomView::setupMatrix()
 {
   m_zoomMatrix.reset();
   m_zoomMatrix.scale(m_zoom, m_zoom);
   m_zoomMatrix.rotate(m_rotation);
+  updateScrollRange();
 }
 
 /**
@@ -171,13 +181,6 @@ void KMagZoomView::followMouse(bool follow)
 {
   m_followMouse = follow;
   m_mouseMode = Normal;
-  if(follow) {
-    setVerticalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
-    setHorizontalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
-  } else {
-    setVerticalScrollBarPolicy (Qt::ScrollBarAlwaysOn);
-    setHorizontalScrollBarPolicy (Qt::ScrollBarAlwaysOn);
-  }
 }
 
 #if HAVE_QACCESSIBILITYCLIENT
@@ -188,17 +191,12 @@ void KMagZoomView::followBoth(bool follow)
     if(follow){
         m_followMouse = true;
         m_followFocus = false;
-        setVerticalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
-        setHorizontalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
 
         connect(&m_registry, SIGNAL(focusChanged(QAccessibleClient::AccessibleObject)),
                 this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
         connect(&m_registry, SIGNAL(textCaretMoved(QAccessibleClient::AccessibleObject,int)),
                 this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
     } else {
-        setVerticalScrollBarPolicy (Qt::ScrollBarAlwaysOn);
-        setHorizontalScrollBarPolicy (Qt::ScrollBarAlwaysOn);
-
         disconnect(this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
     }
 }
@@ -213,17 +211,11 @@ void KMagZoomView::followFocus(bool follow)
   m_followFocus = follow;
   m_mouseMode = Normal;
   if(follow) {
-    setVerticalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
-    setHorizontalScrollBarPolicy (Qt::ScrollBarAlwaysOff);
-
     connect(&m_registry,SIGNAL(focusChanged(QAccessibleClient::AccessibleObject)),
             this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
     connect(&m_registry, SIGNAL(textCaretMoved(QAccessibleClient::AccessibleObject,int)),
             this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
   } else {
-    setVerticalScrollBarPolicy (Qt::ScrollBarAlwaysOn);
-    setHorizontalScrollBarPolicy (Qt::ScrollBarAlwaysOn);
-
     disconnect(this, SLOT(focusChanged(QAccessibleClient::AccessibleObject)));
   }
 }
@@ -273,8 +265,7 @@ void KMagZoomView::showEvent( QShowEvent* )
  */
 void KMagZoomView::resizeEvent( QResizeEvent * e )
 {
-  horizontalScrollBar()->setRange(0, contentsWidth() - visibleWidth());
-  verticalScrollBar()->setRange(0, contentsHeight() - visibleHeight());
+  updateScrollRange();
   QAbstractScrollArea::resizeEvent(e);
   if(m_fitToWindow)
     fitToWindow();
@@ -294,15 +285,17 @@ void KMagZoomView::paintEvent(QPaintEvent *e)
   // The picture may be smaller than the view
   p.fillRect(e->rect(), Qt::black);
 
-  p.translate(visibleWidth() / 2.0, visibleHeight() / 2.0);
+  const QPoint origin = contentsOrigin();
+  const QSize size = contentsSize();
+  p.translate(origin.x() + size.width() / 2.0, origin.y() + size.height() / 2.0);
   p.setWorldTransform(m_zoomMatrix, true);
   const double ratio = 0.5 / m_coloredPixmap.devicePixelRatio();
   p.translate(-m_coloredPixmap.width() * ratio, -m_coloredPixmap.height() * ratio);
-  p.drawPixmap(QPoint(-contentsX(), -contentsY()), m_coloredPixmap);
+  p.drawPixmap(QPoint(0, 0), m_coloredPixmap);
   p.end();
 
   if (m_showMouse)
-    paintMouseCursor(viewport(), calcMousePos (m_refreshSwitch));
+    paintMouseCursor(viewport(), calcMousePos (m_refreshSwitch) + origin);
 }
 
 /**
@@ -680,6 +673,7 @@ void KMagZoomView::keyPressEvent(QKeyEvent *e)
   int offset = 16;
   if (e->modifiers() & Qt::ShiftModifier)
     offset = 1;
+  const int step = qMax(1, (int)(offset*m_zoom));
 
   if (e->key() == Qt::Key_Control)
     m_ctrlKeyPressed = true;
@@ -694,15 +688,7 @@ void KMagZoomView::keyPressEvent(QKeyEvent *e)
       else
         m_selRect.setWidth (m_selRect.width()-offset);
   }
-    else if (contentsX() > 0)
-    {
-      offset = (int)(offset*m_zoom);
-      if (contentsX() > offset)
-        setContentsPos (contentsX()-offset, contentsY());
-      else
-        setContentsPos (0, contentsY());
-    }
-    else if (m_followMouse == false)
+    else if (!scrollContents(-step, 0) && m_followMouse == false)
     {
       if (offset > m_selRect.x())
         m_selRect.setX (0);
@@ -721,15 +707,7 @@ void KMagZoomView::keyPressEvent(QKeyEvent *e)
       else
         m_selRect.setRight (m_selRect.right()+offset);
     }
-    else if (contentsX() < contentsWidth()-visibleWidth())
-    {
-      offset = (int)(offset*m_zoom);
-      if (contentsX()+offset < contentsWidth()-visibleWidth())
-        setContentsPos (contentsX()+offset, contentsY());
-      else
-        setContentsPos (contentsWidth()-visibleWidth(), contentsY());
-    }
-    else if (m_followMouse == false)
+    else if (!scrollContents(step, 0) && m_followMouse == false)
     {
       const QSize screenSize = screen()->virtualSize();
       if (m_selRect.right()+offset >= screenSize.width())
@@ -748,15 +726,7 @@ void KMagZoomView::keyPressEvent(QKeyEvent *e)
       else
         m_selRect.setHeight (m_selRect.height()-offset);
     }
-    else if (contentsY() > 0)
-    {
-      offset = (int)(offset*m_zoom);
-      if (contentsY() > offset)
-        setContentsPos (contentsX(), contentsY()-offset);
-      else
-        setContentsPos (contentsX(), 0);
-    }
-    else if (m_followMouse == false)
+    else if (!scrollContents(0, -step) && m_followMouse == false)
     {
       if (offset > m_selRect.y())
         m_selRect.setY (0);
@@ -775,15 +745,7 @@ void KMagZoomView::keyPressEvent(QKeyEvent *e)
       else
         m_selRect.setBottom (m_selRect.bottom()+offset);
     }
-    else if (contentsY() < contentsHeight()-visibleHeight())
-    {
-      offset = (int)(offset*m_zoom);
-      if (contentsY()+offset < contentsHeight()-visibleHeight())
-        setContentsPos (contentsX(), contentsY()+offset);
-      else
-        setContentsPos (contentsX(), contentsHeight()-visibleHeight());
-    }
-    else if (m_followMouse == false)
+    else if (!scrollContents(0, step) && m_followMouse == false)
     {
       const QSize screenSize = screen()->virtualSize();
       if (m_selRect.bottom()+offset >= screenSize.height())
@@ -867,8 +829,25 @@ void KMagZoomView::fitToWindow()
 void KMagZoomView::setFitToWindow(bool fit)
 {
   m_fitToWindow = fit;
+  setHorizontalScrollBarPolicy(fit ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAlwaysOn);
+  setVerticalScrollBarPolicy(fit ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAlwaysOn);
+  updateScrollRange();
   if (fit)
     fitToWindow();
+}
+
+void KMagZoomView::updateScrollRange()
+{
+  // At 0 the middle of the picture is in the middle of the view. A picture that is
+  // made to fit may be a bit larger, because its size is rounded up.
+  const QSize size = contentsSize();
+  const auto update = [this](QScrollBar *bar, int length, int visible) {
+    const int extra = m_fitToWindow ? 0 : qMax(0, length - visible);
+    bar->setRange(-(extra / 2), extra - extra / 2);
+    bar->setPageStep(visible);
+  };
+  update(horizontalScrollBar(), size.width(), visibleWidth());
+  update(verticalScrollBar(), size.height(), visibleHeight());
 }
 
 
@@ -987,10 +966,8 @@ void KMagZoomView::grabFrame()
   }
   p.end();
 
-  QRect r = m_zoomMatrix.mapRect(m_coloredPixmap.rect());
+  updateScrollRange();
   // call repaint to display the newly grabbed image
-  horizontalScrollBar()->setPageStep(r.width());
-  verticalScrollBar()->setPageStep(r.height());
   viewport()->update();
 }
 
