@@ -292,6 +292,11 @@ void KmagApp::saveOptions()
   cg.writeEntry("ShowMouse", m_zoomView->getShowMouseType());
   cg.writeEntry("StaysOnTop", m_staysOnTop->isChecked());
 
+#if HAVE_QACCESSIBILITYCLIENT
+  if (m_modeFollowMouse->isChecked() && m_modeFollowFocus->isChecked())
+     cg.writeEntry("Mode", "followboth");
+  else
+#endif
   if (m_modeFollowMouse->isChecked())
      cg.writeEntry("Mode", "followmouse");
 #if HAVE_QACCESSIBILITYCLIENT
@@ -353,6 +358,10 @@ void KmagApp::readOptions()
     slotModeSelWin();
 #if HAVE_QACCESSIBILITYCLIENT
   } else if (mode == QLatin1String( "followfocus" )) {
+    m_modeFollowFocus->setChecked(true);
+    slotModeChanged();
+  } else if (mode == QLatin1String( "followboth" )) {
+    m_modeFollowMouse->setChecked(true);
     m_modeFollowFocus->setChecked(true);
     slotModeChanged();
 #endif
@@ -700,6 +709,9 @@ void KmagApp::slotModeChanged()
     m_modeSelWin->setChecked(false);
 #endif
 
+  } else if (auto *mode = qobject_cast<QAction *>(sender())) {
+    // One of the modes is always on. Switching off the last one does nothing.
+    mode->setChecked(true);
   }
 }
 
